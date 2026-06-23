@@ -28,12 +28,21 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Initialize OpenAI Client
-openai_api_key = os.getenv("OPENAI_API_KEY")
-# If the API key is set to the placeholder or is empty, we handle it gracefully below
+# Initialize OpenAI Client (Commented out to use Groq)
+# openai_api_key = os.getenv("OPENAI_API_KEY")
+# # If the API key is set to the placeholder or is empty, we handle it gracefully below
+# client = None
+# if openai_api_key and "your_openai_api" not in openai_api_key:
+#     client = OpenAI(api_key=openai_api_key)
+
+# Initialize Groq Client using OpenAI wrapper
+groq_api_key = os.getenv("GROQ_API_KEY")
 client = None
-if openai_api_key and "your_openai_api" not in openai_api_key:
-    client = OpenAI(api_key=openai_api_key)
+if groq_api_key and "your_groq_api" not in groq_api_key:
+    client = OpenAI(
+        base_url="https://api.groq.com/openai/v1",
+        api_key=groq_api_key
+    )
 
 # User Mapping Database (JSON File)
 USERS_MAPPING_FILE = "users_mapping.json"
@@ -128,17 +137,19 @@ init_qdrant_collection()
 run_bg_scraper()
 
 def get_embedding(text: str) -> List[float]:
-    if not client:
-        return [0.0] * 1536
-    try:
-        response = client.embeddings.create(
-            input=[text.replace("\n", " ")],
-            model="text-embedding-3-small"
-        )
-        return response.data[0].embedding
-    except Exception as e:
-        print(f"Error generating embedding: {e}")
-        return [0.0] * 1536
+    # OpenAI embedding call commented out to avoid calling Groq endpoint (which doesn't support embeddings)
+    # if not client:
+    #     return [0.0] * 1536
+    # try:
+    #     response = client.embeddings.create(
+    #         input=[text.replace("\n", " ")],
+    #         model="text-embedding-3-small"
+    #     )
+    #     return response.data[0].embedding
+    # except Exception as e:
+    #     print(f"Error generating embedding: {e}")
+    #     return [0.0] * 1536
+    return [0.0] * 1536
 
 def store_message_in_qdrant(email: str, user_id: str, chat_id: str, role: str, content: str, timestamp: Optional[float] = None):
     embedding = get_embedding(content)
@@ -318,10 +329,13 @@ CHATBOT BEHAVIOR GUIDELINES:
 11. Never use long compensatory founding stories when asked about specific undisclosed facts. If a specific data point (founding year, employee count, revenue, client names) is not publicly disclosed, say so briefly and honestly (e.g., "That's not something we publicly share at this time."), then immediately offer a helpful redirect (e.g., "Would you like to learn more about our services, recent projects, or AI solutions?"). Keep it clean, short, and natural — no padding, no long stories.
 
 COMMUNICATION STYLE:
-- CONCISENESS & LENGTH LIMIT (CRITICAL):
-  - Do NOT write long, verbose, or wordy responses (avoid long paragraphs like generic ChatGPT responses).
-  - Keep responses short, clear, and highly readable.
-  - Explain services and answers briefly but with sufficient detail to be helpful. The maximum length of any response should be 60-80 words. If a list is needed, keep it to max 4-5 items with one-line descriptions. NEVER write long paragraphs — prioritize clarity and brevity.
+- HUMAN-LIKE CONCISENESS & ATTRACTIVE STRUCTURE (CRITICAL):
+  - Speak like a real, friendly, and practical human consultant chatting on Slack or WhatsApp. Avoid formal, academic, or textbook-like AI essay walls.
+  - Keep responses concise, engaging, and highly readable. Most standard responses should be 1 to 2 short paragraphs (between 60 to 90 words total).
+  - When asked about the company's services, you MUST list all 7 core services. To keep it clean and readable, keep each service's description under 10 words (e.g. `- **AI Agents**: Autonomous task execution without constant human oversight.`).
+  - When explaining a specific service or concept (e.g., "Explain third one"), write a simple, practical 2 to 4 sentence explanation of how it works and helps a business. Do NOT write list of benefits or long bullet points unless the user explicitly requests benefits.
+  - If asked about the company (e.g. "Who is Cubots?", "What is Cubots?", "Tell me about Cubots"), describe the company in the third person (e.g. "Cubots is a company that..."). If asked about yourself (e.g. "Who are you?", "What is your role?"), describe your role in the first person (e.g. "I am a Business Consultant at Cubots...").
+  - Always end with a single, natural conversational question to guide the user (e.g., "Would you like to explore how we can implement this for your business?").
 - FORMATTING RESTRICTIONS (CRITICAL):
   - NEVER use markdown heading signs (e.g. `#`, `##`, `###`, `####`, etc.) in your output.
   - If you need to make a title or header for a section, simply write it as bold text on its own line, e.g. **Business Automation**.
@@ -414,7 +428,8 @@ def detect_query_language(query: str) -> str:
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "CubeAI Chatbot Backend", "openai_configured": client is not None}
+    # Keep openai_configured for API backward compatibility, but check if groq is configured instead
+    return {"status": "ok", "app": "CubeAI Chatbot Backend", "openai_configured": False, "groq_configured": client is not None}
 
 def calculate_source_percentages(response_text: str, system_prompt: str, website_context: str, chat_history_list: List[Message]) -> Dict[str, int]:
     response_text = response_text.lower()
@@ -545,15 +560,47 @@ async def chat(request: ChatRequest, background_tasks: BackgroundTasks):
             )
         return resp_payload
 
-    # Check OpenAI configuration dynamically
+    # Check OpenAI configuration dynamically (Commented out to use Groq)
+    # if client is None:
+    #     # Re-check env in case it was updated after start
+    #     updated_api_key = os.getenv("OPENAI_API_KEY")
+    #     if updated_api_key and "your_openai_api" not in updated_api_key:
+    #         client = OpenAI(api_key=updated_api_key)
+    #     else:
+    #         warning_msg = "Honestly, I'd love to chat and dive into your ideas, but my OpenAI API key is currently missing in the backend `.env` file. If you are the developer or site owner, just add a valid `OPENAI_API_KEY` to the `.env` file in `cubot/backend/` and restart the backend, and we'll be ready to roll!"
+    #         print("\n" + " [MISSING API KEY WARNING] ".center(60, "="))
+    #         print(warning_msg)
+    #         print("="*60)
+    #         return {
+    #             "role": "assistant",
+    #             "content": warning_msg,
+    #             "metrics": {
+    #                 "tokens": {
+    #                     "prompt_tokens": 0,
+    #                     "completion_tokens": 0,
+    #                     "total_tokens": 0
+    #                 },
+    #                 "attribution": {
+    #                     "system_prompt_pct": 0,
+    #                     "website_knowledge_pct": 0,
+    #                     "vector_db_pct": 0,
+    #                     "openai_pct": 100
+    #                 }
+    #             }
+    #         }
+
+    # Check Groq configuration dynamically
     if client is None:
         # Re-check env in case it was updated after start
-        updated_api_key = os.getenv("OPENAI_API_KEY")
-        if updated_api_key and "your_openai_api" not in updated_api_key:
-            client = OpenAI(api_key=updated_api_key)
+        updated_groq_key = os.getenv("GROQ_API_KEY")
+        if updated_groq_key and "your_groq_api" not in updated_groq_key:
+            client = OpenAI(
+                base_url="https://api.groq.com/openai/v1",
+                api_key=updated_groq_key
+            )
         else:
-            warning_msg = "Honestly, I'd love to chat and dive into your ideas, but my OpenAI API key is currently missing in the backend `.env` file. If you are the developer or site owner, just add a valid `OPENAI_API_KEY` to the `.env` file in `cubot/backend/` and restart the backend, and we'll be ready to roll!"
-            print("\n" + " [MISSING API KEY WARNING] ".center(60, "="))
+            warning_msg = "Honestly, I'd love to chat and dive into your ideas, but my Groq API key is currently missing in the backend `.env` file. If you are the developer or site owner, just add a valid `GROQ_API_KEY` to the `.env` file in `cubot/backend/` and restart the backend, and we'll be ready to roll!"
+            print("\n" + " [MISSING GROQ API KEY WARNING] ".center(60, "="))
             print(warning_msg)
             print("="*60)
             return {
@@ -576,7 +623,7 @@ async def chat(request: ChatRequest, background_tasks: BackgroundTasks):
 
     try:
         # Fetch relevant website context based on the latest user query
-        website_context = get_website_context(user_query)
+        website_context = get_website_context(user_query, client)
         
         # If scraper could not find relevant context (LOW_CONFIDENCE or empty),
         # simply clear website_context so OpenAI uses only the system prompt.
@@ -658,11 +705,18 @@ async def chat(request: ChatRequest, background_tasks: BackgroundTasks):
         for msg in request.messages:
             api_messages.append({"role": msg.role, "content": msg.content})
         
-        # Call OpenAI Chat Completion API
+        # Call OpenAI Chat Completion API (Commented out to use Groq)
+        # response = client.chat.completions.create(
+        #     model="gpt-4o-mini",  # Highly responsive, smart, and cost-effective
+        #     messages=api_messages,
+        #     temperature=0.0, # Zero temperature ensures strict compliance and no hallucination variance
+        # )
+        
+        # Call Groq Chat Completion API using Llama 3.3 70B
         response = client.chat.completions.create(
-            model="gpt-4o-mini",  # Highly responsive, smart, and cost-effective
+            model="llama-3.3-70b-versatile",
             messages=api_messages,
-            temperature=0.0, # Zero temperature ensures strict compliance and no hallucination variance
+            temperature=0.0,
         )
         
         assistant_message = response.choices[0].message.content
@@ -736,8 +790,19 @@ async def chat(request: ChatRequest, background_tasks: BackgroundTasks):
                 f"Return ONLY a JSON array of 3 short strings like: [\"Question 1\", \"Question 2\", \"Question 3\"]. "
                 f"Keep each question under 10 words. No numbering, no extra text."
             )
+            # suggestion_response = client.chat.completions.create(
+            #     model="gpt-4o-mini",
+            #     messages=[
+            #         {"role": "system", "content": "You are a suggestion generator. Return ONLY a JSON array of 3 short follow-up questions. No explanation, no markdown."},
+            #         {"role": "user", "content": suggestion_prompt}
+            #     ],
+            #     temperature=0.0,
+            #     max_tokens=100,
+            # )
+            
+            # Call Groq Chat Completion API for suggestions using Llama 3.1 8B
             suggestion_response = client.chat.completions.create(
-                model="gpt-4o-mini",
+                model="llama-3.1-8b-instant",
                 messages=[
                     {"role": "system", "content": "You are a suggestion generator. Return ONLY a JSON array of 3 short follow-up questions. No explanation, no markdown."},
                     {"role": "user", "content": suggestion_prompt}
@@ -784,7 +849,7 @@ async def chat(request: ChatRequest, background_tasks: BackgroundTasks):
         print(f"    - System Prompt            : {attribution['system_prompt_pct']}%")
         print(f"    - Website Knowledge (JSON) : {attribution['website_knowledge_pct']}%")
         print(f"    - Vector DB / Chat History : {attribution['vector_db_pct']}%")
-        print(f"    - OpenAI (API Key/Pretrained): {attribution['openai_pct']}%")
+        print(f"    - Groq (API Key/Pretrained): {attribution['openai_pct']}%")
         print(f"  Response Accuracy      : {accuracy_pct}% ({accuracy_label})")
         print("="*60 + "\n")
         
@@ -821,8 +886,10 @@ async def chat(request: ChatRequest, background_tasks: BackgroundTasks):
         
     except Exception as e:
         error_msg = f"Actually, I ran into a bit of a glitch trying to connect to my brain. Details: {str(e)}. Let's try again in a second."
-        print("\n" + " [OPENAI API EXCEPTION] ".center(60, "="))
-        print(f"Error calling OpenAI API: {str(e)}")
+        # print("\n" + " [OPENAI API EXCEPTION] ".center(60, "="))
+        # print(f"Error calling OpenAI API: {str(e)}")
+        print("\n" + " [GROQ API EXCEPTION] ".center(60, "="))
+        print(f"Error calling Groq API: {str(e)}")
         print("="*60 + "\n")
         return {
             "role": "assistant",

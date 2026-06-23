@@ -5,6 +5,8 @@ import time
 import asyncio
 import threading
 import urllib.parse
+import math
+from typing import List, Dict
 from crawlee.crawlers import PlaywrightCrawler
 from crawlee.crawlers import PlaywrightCrawlingContext
 
@@ -228,58 +230,193 @@ def split_into_chunks(content: str) -> list:
                 chunks.append(" ".join(curr))
     return chunks
 
-def get_website_context(query: str) -> str:
-    knowledge = load_knowledge() or {}
+def group_chunks_into_paragraphs(sentences: List[str], size=3) -> List[str]:
+    paragraphs = []
+    for i in range(0, len(sentences), size):
+        group = sentences[i:i+size]
+        paragraphs.append(" ".join(group))
+    return paragraphs
+
+class BM25:
+    def __init__(self, corpus: List[List[str]], k1=1.5, b=0.75):
+        self.k1 = k1
+        self.b = b
+        self.corpus_size = len(corpus)
+        self.avg_doc_len = sum(len(doc) for doc in corpus) / self.corpus_size if self.corpus_size > 0 else 0
+        self.doc_lengths = [len(doc) for doc in corpus]
+        self.doc_term_freqs = []
+        self.df = {}
+        self.idf = {}
         
-    query_clean = query.lower()
-    # Find all words in the query that are at least 3 characters long
-    words = [w for w in re.findall(r'\w+', query_clean) if len(w) >= 3]
+        # Calculate term frequencies and document frequencies
+        for doc in corpus:
+            freqs = {}
+            for term in doc:
+                freqs[term] = freqs.get(term, 0) + 1
+            self.doc_term_freqs.append(freqs)
+            
+            for term in set(doc):
+                self.df[term] = self.df.get(term, 0) + 1
+                
+        # Calculate IDF (standard BM25 IDF version)
+        for term, df_val in self.df.items():
+            self.idf[term] = math.log(1 + (self.corpus_size - df_val + 0.5) / (df_val + 0.5))
+            
+    def get_score(self, query: List[str], doc_idx: int) -> float:
+        score = 0.0
+        doc_len = self.doc_lengths[doc_idx]
+        freqs = self.doc_term_freqs[doc_idx]
+        
+        for term in query:
+            if term not in self.idf:
+                continue
+            tf = freqs.get(term, 0)
+            idf_val = self.idf[term]
+            # BM25 scoring formula
+            numerator = tf * (self.k1 + 1)
+            denominator = tf + self.k1 * (1.0 - self.b + self.b * (doc_len / self.avg_doc_len))
+            score += idf_val * (numerator / denominator)
+            
+        return score
+
+def tokenize_text(text: str) -> List[str]:
+    # Extract lowercase alphanumeric words of length >= 2
+    return re.findall(r'\b\w{2,}\b', text.lower())
+
+def expand_query(query: str, client) -> List[str]:
+    if not client:
+        return tokenize_text(query)
     
-    # If no search terms are present (e.g. generic greetings like "hi", "hello"),
-    # we return empty context to avoid loading unnecessary context tokens.
-    if not words:
+    try:
+        system_prompt = (
+            "You are an expert search query optimizer for a corporate AI chatbot.\n"
+            "Given a user query (which might be in English, Hindi, or Hinglish), expand it into "
+            "3 to 4 distinct, clean English search terms or key phrases.\n"
+            "Focus on industry keywords, service descriptions, and company details (e.g. services, about, tech stack, careers).\n"
+            "Output ONLY the comma-separated search terms. Do not add any markdown, quotes, numbering, or intro/outro text."
+        )
+        
+        response = client.chat.completions.create(
+            model="llama-3.1-8b-instant",
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": query}
+            ],
+            temperature=0.0,
+            max_tokens=60
+        )
+        expanded_str = response.choices[0].message.content.strip()
+        print(f"[Advanced RAG] Expanded Query Result: '{expanded_str}'")
+        
+        expanded_terms = []
+        for term in expanded_str.split(","):
+            cleaned_term = term.strip().lower()
+            if cleaned_term:
+                expanded_terms.append(cleaned_term)
+        
+        all_terms = expanded_terms + [query.lower()]
+        
+        tokens = []
+        for term in all_terms:
+            tokens.extend(tokenize_text(term))
+            
+        return list(set(tokens))
+        
+    except Exception as e:
+        print(f"[Advanced RAG] Query expansion failed: {e}. Falling back to default tokens.")
+        return tokenize_text(query)
+
+def rerank_chunks(query: str, chunks: List[dict], client) -> List[dict]:
+    if not client or not chunks:
+        return chunks[:3]
+    
+    try:
+        formatted_chunks = []
+        for i, chunk in enumerate(chunks):
+            # Show a brief preview of the chunk for reranking
+            formatted_chunks.append(f"[{i}] {chunk['text']}")
+            
+        chunks_str = "\n\n".join(formatted_chunks)
+        
+        system_prompt = (
+            "You are a search query reranker. Given a user's original query and a list of content chunks, "
+            "identify the top 3 most relevant chunks that contain direct, factual answers or close matches to the query.\n"
+            "Return ONLY a raw JSON array containing the indices of the selected chunks in order of relevance, "
+            "for example: [2, 0, 5].\n"
+            "Do not write any markdown code blocks, explanation, or extra text."
+        )
+        
+        user_content = f"User Query: \"{query}\"\n\nCandidate Chunks:\n{chunks_str}"
+        
+        response = client.chat.completions.create(
+            model="llama-3.1-8b-instant",
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content}
+            ],
+            temperature=0.0,
+            max_tokens=40
+        )
+        
+        raw_output = response.choices[0].message.content.strip()
+        print(f"[Advanced RAG] Reranking Output: '{raw_output}'")
+        
+        import json
+        indices = json.loads(raw_output)
+        if isinstance(indices, list):
+            selected = []
+            for idx in indices:
+                try:
+                    idx_int = int(idx)
+                    if 0 <= idx_int < len(chunks):
+                        selected.append(chunks[idx_int])
+                except Exception:
+                    continue
+            if selected:
+                return selected[:3]
+                
+        return chunks[:3]
+        
+    except Exception as e:
+        print(f"[Advanced RAG] Reranking failed: {e}. Falling back to top BM25 results.")
+        return chunks[:3]
+
+def get_website_context(query: str, client=None) -> str:
+    knowledge = load_knowledge() or {}
+    
+    query_clean = query.lower()
+    orig_tokens = tokenize_text(query_clean)
+    
+    # If no search terms are present (e.g. generic greetings), return empty context
+    if not orig_tokens:
         return ""
         
-    sentence_scores = []
+    corpus_chunks = []
     
-    # Load cleaned text data from cubots_data_cleaned.txt if available
+    # Load from cleaned txt file if available
     cleaned_txt_path = os.path.join(BACKEND_ROOT, "cubots_data_cleaned.txt")
     if os.path.exists(cleaned_txt_path):
         try:
             with open(cleaned_txt_path, "r", encoding="utf-8") as f:
                 txt_content = f.read()
             if txt_content:
-                txt_chunks = split_into_chunks(txt_content)
-                for idx, chunk in enumerate(txt_chunks):
-                    chunk_strip = chunk.strip()
-                    # Ignore separator lines and section headers
-                    if len(chunk_strip) < 15 or "===" in chunk_strip or "PAGE:" in chunk_strip:
+                txt_sentences = split_into_chunks(txt_content)
+                txt_paragraphs = group_chunks_into_paragraphs(txt_sentences, size=3)
+                for idx, para in enumerate(txt_paragraphs):
+                    para_strip = para.strip()
+                    if len(para_strip) < 30 or "===" in para_strip or "PAGE:" in para_strip:
                         continue
-                        
-                    score = 0
-                    chunk_lower = chunk_strip.lower()
                     
-                    for word in words:
-                        if word in chunk_lower:
-                            # Give high weight to exact word matches in the sentence
-                            score += chunk_lower.count(word) * 10
-                            
-                    # Boost score if query words match the file name key
-                    for word in words:
-                        if word in "cubots_data_cleaned_txt":
-                            score += 2
-                            
-                    if score > 0:
-                        sentence_scores.append({
-                            "score": score,
-                            "key": "cubots_data_cleaned_txt",
-                            "url": "cubots_data_cleaned.txt",
-                            "sentence": chunk_strip,
-                            "index": idx + 10000  # Offset index to distinguish from JSON entries
-                        })
+                    full_text = f"[Source: Cubots Cleaned Data File]\n{para_strip}"
+                    corpus_chunks.append({
+                        "key": "cubots_data_cleaned_txt",
+                        "url": "cubots_data_cleaned.txt",
+                        "text": full_text,
+                        "tokens": tokenize_text(full_text)
+                    })
         except Exception as e:
             print(f"[Scraper] Error reading cleaned text file: {e}")
-
+            
     # Load from crawled JSON knowledge
     for key, data in knowledge.items():
         url = data.get("url", "")
@@ -287,67 +424,67 @@ def get_website_context(query: str) -> str:
         if not content:
             continue
             
-        # Split content into logical sentences or paragraphs
         raw_sentences = split_into_chunks(content)
+        raw_paragraphs = group_chunks_into_paragraphs(raw_sentences, size=3)
         
-        for idx, sentence in enumerate(raw_sentences):
-            sentence_strip = sentence.strip()
-            if len(sentence_strip) < 15:
+        for idx, para in enumerate(raw_paragraphs):
+            para_strip = para.strip()
+            if len(para_strip) < 30:
                 continue
                 
-            score = 0
-            sentence_lower = sentence_strip.lower()
+            page_title = key.replace("_", " ").replace("-", " ").title()
+            full_text = f"[Page: {page_title} | URL: {url}]\n{para_strip}"
+            corpus_chunks.append({
+                "key": key,
+                "url": url,
+                "text": full_text,
+                "tokens": tokenize_text(full_text)
+            })
             
-            for word in words:
-                if word in sentence_lower:
-                    # Give high weight to exact word matches in the sentence
-                    score += sentence_lower.count(word) * 10
-                    
-            # Boost score if query words are in the page key/slug to prioritize context from that specific page
-            for word in words:
-                if word in key.lower():
-                    score += 5
-                    
-            if score > 0:
-                sentence_scores.append({
-                    "score": score,
-                    "key": key,
-                    "url": url,
-                    "sentence": sentence_strip,
-                    "index": idx
-                })
+    if not corpus_chunks:
+        return "LOW_CONFIDENCE"
+        
+    # 3. Query Expansion
+    search_tokens = expand_query(query, client)
+    
+    # 4. BM25 scoring
+    corpus_tokens = [c["tokens"] for c in corpus_chunks]
+    bm25 = BM25(corpus_tokens)
+    
+    scored_chunks = []
+    for idx, chunk in enumerate(corpus_chunks):
+        score = bm25.get_score(search_tokens, idx)
+        # Apply title boost
+        for term in search_tokens:
+            if term in chunk["key"].lower():
+                score += 2.0
                 
-    if not sentence_scores:
+        if score > 0.0:
+            scored_chunks.append({
+                "score": score,
+                "chunk": chunk
+            })
+            
+    if not scored_chunks:
         return "LOW_CONFIDENCE"
         
-    # Check confidence threshold (must have at least one exact keyword match in some sentence)
-    max_score = max(x["score"] for x in sentence_scores)
-    if max_score < 10:
+    # Check max score threshold for confidence check
+    max_score = max(x["score"] for x in scored_chunks)
+    if max_score < 0.5:
         return "LOW_CONFIDENCE"
         
-    # Sort all matched sentences globally by score descending, then by original index to keep relative order
-    sentence_scores.sort(key=lambda x: (x["score"], -x["index"]), reverse=True)
+    # Sort by score descending
+    scored_chunks.sort(key=lambda x: x["score"], reverse=True)
     
-    # Take the top 5 most relevant sentences to keep context extremely compact
-    top_sentences = sentence_scores[:5]
+    # Get top 10 chunks for reranking
+    top_10 = [x["chunk"] for x in scored_chunks[:10]]
     
-    # Group sentences by page key so they are presented contextually
-    grouped_pages = {}
-    for item in top_sentences:
-        page_key = item["key"]
-        if page_key not in grouped_pages:
-            grouped_pages[page_key] = {
-                "url": item["url"],
-                "sentences": []
-            }
-        grouped_pages[page_key]["sentences"].append((item["index"], item["sentence"]))
-        
+    # 5. LLM Reranking
+    selected_chunks = rerank_chunks(query, top_10, client)
+    
+    # 6. Format Final Response
     context_blocks = []
-    for page_key, page_data in grouped_pages.items():
-        title = page_key.replace("_", " ").replace("-", " ").title()
-        # Sort sentences from the same page chronologically by their original text sequence index
-        sorted_sentences = sorted(page_data["sentences"], key=lambda x: x[0])
-        combined_text = " ".join([sent for _, sent in sorted_sentences])
-        context_blocks.append(f"Page Name: {title}\nURL: {page_data['url']}\nContent:\n{combined_text}\n")
+    for chunk in selected_chunks:
+        context_blocks.append(chunk["text"])
         
     return "\n---\n".join(context_blocks)
