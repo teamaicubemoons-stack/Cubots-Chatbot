@@ -297,7 +297,7 @@ def expand_query(query: str, client) -> List[str]:
         )
         
         response = client.chat.completions.create(
-            model="llama-3.1-8b-instant",
+            model="gpt-4o-mini",
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": query}
@@ -326,30 +326,79 @@ def expand_query(query: str, client) -> List[str]:
         print(f"[Advanced RAG] Query expansion failed: {e}. Falling back to default tokens.")
         return tokenize_text(query)
 
-def rerank_chunks(query: str, chunks: List[dict], client) -> List[dict]:
+def compress_and_clean_chunk(text: str) -> str:
+    """
+    Strip standard repeated boilerplates to save prompt tokens while preserving informational richness.
+    """
+    import re
+    # Address
+    text = re.sub(r'4th Floor,\s*Abhikaran\s*Business\s*Centre.*GE Road.*Raipur.*492001', '', text, flags=re.IGNORECASE)
+    # Contact Details
+    text = re.sub(r'\+91-9039034414', '', text)
+    text = re.sub(r'contact@cubots\.ai', '', text)
+    text = re.sub(r'https?://cubots\.ai/contact', '', text)
+    # taglines/branding duplicates
+    text = re.sub(r'"Practical AI built around business needs\."', '', text, flags=re.IGNORECASE)
+    # Normalize spacing and newlines
+    text = re.sub(r'\n+', '\n', text)
+    text = re.sub(r'[ \t]+', ' ', text)
+    return text.strip()
+
+def deduplicate_chunks(chunks: List[dict], threshold: float = 0.7) -> List[dict]:
+    """
+    Remove chunks that have a high token overlap with already selected chunks.
+    This prevents injecting duplicate paragraphs or repeated service descriptions.
+    """
+    unique_chunks = []
+    seen_word_sets = []
+    
+    for c in chunks:
+        text = c["text"]
+        words = set(re.findall(r'\b[a-zA-Z]{3,}\b', text.lower()))
+        if not words:
+            unique_chunks.append(c)
+            continue
+            
+        duplicate = False
+        for seen in seen_word_sets:
+            intersection = len(words.intersection(seen))
+            union = len(words.union(seen))
+            similarity = intersection / union if union > 0 else 0
+            if similarity > threshold:
+                duplicate = True
+                break
+                
+        if not duplicate:
+            unique_chunks.append(c)
+            seen_word_sets.append(words)
+            
+    return unique_chunks
+
+def rerank_chunks(query: str, chunks: List[dict], client, max_chunks: int = 3) -> List[dict]:
+    if max_chunks <= 0:
+        return []
     if not client or not chunks:
-        return chunks[:3]
+        return chunks[:max_chunks]
     
     try:
         formatted_chunks = []
         for i, chunk in enumerate(chunks):
-            # Show a brief preview of the chunk for reranking
             formatted_chunks.append(f"[{i}] {chunk['text']}")
             
         chunks_str = "\n\n".join(formatted_chunks)
         
         system_prompt = (
-            "You are a search query reranker. Given a user's original query and a list of content chunks, "
-            "identify the top 3 most relevant chunks that contain direct, factual answers or close matches to the query.\n"
-            "Return ONLY a raw JSON array containing the indices of the selected chunks in order of relevance, "
-            "for example: [2, 0, 5].\n"
-            "Do not write any markdown code blocks, explanation, or extra text."
+            f"You are a search query reranker. Given a user's original query and a list of content chunks, "
+            f"identify the top {max_chunks} most relevant chunks that contain direct, factual answers or close matches to the query.\n"
+            f"Return ONLY a raw JSON array containing the indices of the selected chunks in order of relevance, "
+            f"for example: [2, 0, 5].\n"
+            f"Do not write any markdown code blocks, explanation, or extra text."
         )
         
         user_content = f"User Query: \"{query}\"\n\nCandidate Chunks:\n{chunks_str}"
         
         response = client.chat.completions.create(
-            model="llama-3.1-8b-instant",
+            model="gpt-4o-mini",
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content}
@@ -373,21 +422,23 @@ def rerank_chunks(query: str, chunks: List[dict], client) -> List[dict]:
                 except Exception:
                     continue
             if selected:
-                return selected[:3]
+                return selected[:max_chunks]
                 
-        return chunks[:3]
+        return chunks[:max_chunks]
         
     except Exception as e:
         print(f"[Advanced RAG] Reranking failed: {e}. Falling back to top BM25 results.")
-        return chunks[:3]
+        return chunks[:max_chunks]
 
-def get_website_context(query: str, client=None) -> str:
+def get_website_context(query: str, client=None, max_chunks: int = 3) -> str:
+    if max_chunks <= 0:
+        return ""
+        
     knowledge = load_knowledge() or {}
     
     query_clean = query.lower()
     orig_tokens = tokenize_text(query_clean)
     
-    # If no search terms are present (e.g. generic greetings), return empty context
     if not orig_tokens:
         return ""
         
@@ -407,7 +458,11 @@ def get_website_context(query: str, client=None) -> str:
                     if len(para_strip) < 30 or "===" in para_strip or "PAGE:" in para_strip:
                         continue
                     
-                    full_text = f"[Source: Cubots Cleaned Data File]\n{para_strip}"
+                    compressed = compress_and_clean_chunk(para_strip)
+                    if len(compressed) < 25:
+                        continue
+                        
+                    full_text = f"[Source: Cubots Cleaned Data File]\n{compressed}"
                     corpus_chunks.append({
                         "key": "cubots_data_cleaned_txt",
                         "url": "cubots_data_cleaned.txt",
@@ -432,8 +487,12 @@ def get_website_context(query: str, client=None) -> str:
             if len(para_strip) < 30:
                 continue
                 
+            compressed = compress_and_clean_chunk(para_strip)
+            if len(compressed) < 25:
+                continue
+                
             page_title = key.replace("_", " ").replace("-", " ").title()
-            full_text = f"[Page: {page_title} | URL: {url}]\n{para_strip}"
+            full_text = f"[Page: {page_title} | URL: {url}]\n{compressed}"
             corpus_chunks.append({
                 "key": key,
                 "url": url,
@@ -454,7 +513,6 @@ def get_website_context(query: str, client=None) -> str:
     scored_chunks = []
     for idx, chunk in enumerate(corpus_chunks):
         score = bm25.get_score(search_tokens, idx)
-        # Apply title boost
         for term in search_tokens:
             if term in chunk["key"].lower():
                 score += 2.0
@@ -468,19 +526,43 @@ def get_website_context(query: str, client=None) -> str:
     if not scored_chunks:
         return "LOW_CONFIDENCE"
         
-    # Check max score threshold for confidence check
     max_score = max(x["score"] for x in scored_chunks)
     if max_score < 0.5:
         return "LOW_CONFIDENCE"
         
-    # Sort by score descending
     scored_chunks.sort(key=lambda x: x["score"], reverse=True)
     
-    # Get top 10 chunks for reranking
-    top_10 = [x["chunk"] for x in scored_chunks[:10]]
+    candidates = [x["chunk"] for x in scored_chunks[:15]]
+    deduplicated = deduplicate_chunks(candidates, threshold=0.7)
+    top_10 = deduplicated[:10]
     
+    if not top_10:
+        return "LOW_CONFIDENCE"
+        
     # 5. LLM Reranking
-    selected_chunks = rerank_chunks(query, top_10, client)
+    selected_chunks = rerank_chunks(query, top_10, client, max_chunks)
+    
+    # --- Quality Audit Layer ---
+    # Coverage calculation
+    search_tokens_set = set(search_tokens)
+    matched_tokens = set()
+    for c in selected_chunks:
+        matched_tokens.update(set(c["tokens"]).intersection(search_tokens_set))
+    coverage_score = len(matched_tokens) / len(search_tokens_set) if search_tokens_set else 1.0
+    
+    # Diversity score (unique page sources)
+    unique_urls = {c["url"] for c in selected_chunks}
+    diversity_score = len(unique_urls)
+    
+    print(f"[Audit] Relevance (Max Score): {max_score:.2f}, Coverage: {coverage_score:.2f}, Diversity: {diversity_score}")
+    
+    # Dynamic Boost if quality or coverage is low
+    if (coverage_score < 0.45 or max_score < 1.8) and max_chunks < 5 and len(top_10) > len(selected_chunks):
+        boosted_chunks = min(5, max_chunks + 2)
+        print(f"[Audit] Quality audit indicates low coverage/relevance. Auditing: boosting context budget to {boosted_chunks} chunks.")
+        selected_chunks = rerank_chunks(query, top_10, client, boosted_chunks)
+        
+    selected_chunks = deduplicate_chunks(selected_chunks, threshold=0.7)
     
     # 6. Format Final Response
     context_blocks = []
@@ -488,3 +570,5 @@ def get_website_context(query: str, client=None) -> str:
         context_blocks.append(chunk["text"])
         
     return "\n---\n".join(context_blocks)
+
+

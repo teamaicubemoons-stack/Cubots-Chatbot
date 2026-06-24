@@ -71,7 +71,7 @@ export default function App() {
 
         const stableBase = stableInputRef.current ? stableInputRef.current.trim() : ''
         const fullTranscript = (finalTranscript + interimTranscript).trim()
-
+        
         setInput(stableBase ? stableBase + ' ' + fullTranscript : fullTranscript)
       }
 
@@ -421,7 +421,7 @@ export default function App() {
     shouldForceScrollRef.current = 'smooth'
     const newUserMessage = { role: 'user', content: text }
     const updatedMessages = [...messages, newUserMessage]
-
+    
     setMessages(updatedMessages)
     setInput('')
     setIsLoading(true)
@@ -477,17 +477,17 @@ export default function App() {
       }
 
       const data = await response.json()
-
+      
       // Simulate real-time word-by-word streaming
       const words = data.content.split(' ')
       // Initialize with the first word immediately to prevent a layout contraction flicker
       let currentText = words[0] || ''
       setStreamingText(currentText)
       let currentWordIndex = 1
-
+      
       const assistantMessageIndex = updatedMessages.length
       setActiveStreamingIndex(assistantMessageIndex)
-
+      
       setIsLoading(false)
 
       const timer = setInterval(() => {
@@ -498,8 +498,8 @@ export default function App() {
         } else {
           clearInterval(timer)
           // Add finalized message to list (with suggestions from API)
-          const finalAssistantMessage = {
-            role: 'assistant',
+          const finalAssistantMessage = { 
+            role: 'assistant', 
             content: data.content,
             suggestions: data.suggestions || []
           }
@@ -526,7 +526,7 @@ export default function App() {
     } catch (error) {
       console.error(error)
       setIsLoading(false)
-
+      
       const errorMessage = `Honestly, I had a slight connection hiccup trying to reach my brain. Let's try again in a second.`
       const finalAssistantMessage = { role: 'assistant', content: errorMessage }
       setMessages(prev => {
@@ -715,10 +715,10 @@ export default function App() {
 
   return (
     <div className={`app-container ${isChatting ? 'chat-mode' : 'hero-mode'} ${userEmail ? 'with-sidebar' : ''} ${isSidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
-
+      
       {/* Mobile Toggle Button */}
       {userEmail && (
-        <button
+        <button 
           className={`sidebar-mobile-toggle ${isSidebarOpen ? 'open' : ''}`}
           onClick={(e) => { e.stopPropagation(); setIsSidebarOpen(!isSidebarOpen); }}
           aria-label="Toggle Sidebar"
@@ -734,9 +734,9 @@ export default function App() {
             <div className="sidebar-brand-info">
               <CubotsLogo />
             </div>
-            <button
-              className="sidebar-collapse-btn"
-              onClick={(e) => { e.stopPropagation(); toggleSidebarCollapse(); }}
+            <button 
+              className="sidebar-collapse-btn" 
+              onClick={(e) => { e.stopPropagation(); toggleSidebarCollapse(); }} 
               title="Collapse Sidebar"
             >
               <ChevronLeft size={16} />
@@ -772,8 +772,8 @@ export default function App() {
                 <div className="profile-avatar guest">G</div>
                 <div className="profile-text-details">
                   <span className="profile-label">Guest Session</span>
-                  <button
-                    className="profile-login-link-btn"
+                  <button 
+                    className="profile-login-link-btn" 
                     onClick={() => { setShowEmailModal(true); setEmailInput(''); setIsCheckboxChecked(false); }}
                   >
                     Login to save history
@@ -795,11 +795,11 @@ export default function App() {
       )}
 
       <div className="main-chat-workspace" onClick={() => { if (isSidebarOpen) setIsSidebarOpen(false); }}>
-
+        
         {/* Floating Sidebar Open Button (Desktop only) */}
         {userEmail && isSidebarCollapsed && (
-          <button
-            className="sidebar-desktop-toggle-open"
+          <button 
+            className="sidebar-desktop-toggle-open" 
             onClick={(e) => { e.stopPropagation(); toggleSidebarCollapse(); }}
             title="Expand Sidebar"
           >
@@ -812,18 +812,18 @@ export default function App() {
           <div className="header-left">
             {/* Placeholder to keep logo centered */}
           </div>
-
+          
           <div className="header-center" onClick={(e) => { e.stopPropagation(); handleNewChat(); }} style={{ cursor: 'pointer' }}>
             <CubotsLogo />
           </div>
-
+          
           <div className="header-right">
             <button className="close-btn-header" onClick={(e) => { e.stopPropagation(); handleCloseClick(); }} title={isChatting ? "Reset Chat" : "Close & Exit"}>
               <X size={18} />
             </button>
           </div>
         </header>
-
+        
         {/* Landing Hero Section */}
         {!isChatting && (
           <section className="hero-section">
@@ -996,16 +996,16 @@ export default function App() {
             <h3 className="email-modal-title">Delete this conversation?</h3>
             <p className="email-modal-subtitle">Are you sure you want to delete this conversation? This will permanently remove all messages from the history and database.</p>
             <div className="email-modal-actions">
-              <button
-                type="button"
-                onClick={() => { setShowDeleteModal(false); setChatIdToDelete(null); }}
+              <button 
+                type="button" 
+                onClick={() => { setShowDeleteModal(false); setChatIdToDelete(null); }} 
                 className="email-modal-btn cancel"
               >
                 Cancel
               </button>
-              <button
-                type="button"
-                onClick={handleConfirmDelete}
+              <button 
+                type="button" 
+                onClick={handleConfirmDelete} 
                 className="email-modal-btn delete-confirm-btn"
               >
                 Delete
